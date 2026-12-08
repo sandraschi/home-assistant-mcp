@@ -4,18 +4,18 @@ Industrialized FastMCP 3.2.0 server for Home Assistant orchestration. SOTA v12.0
 
 ## Usage
 
-Add to \claude_desktop_config.json\:
-\\\json
+Add to `claude_desktop_config.json`:
+```json
 {
   "mcpServers": {
     "home-assistant-mcp": {
       "command": "uv",
-      "args": ["run", "--directory", "\D:\Dev\repos", "python", "-m", "home_assistant_mcp"],
-      "env": { "PYTHONPATH": "\D:\Dev\repos/src" }
+      "args": ["run", "--directory", "${__dirname}", "python", "-m", "home_assistant_mcp"],
+      "env": { "PYTHONPATH": "${__dirname}/src" }
     }
   }
 }
-\\\
+```
 
 ## Tools
 
