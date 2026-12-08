@@ -1079,7 +1079,7 @@ build-backend = "hatchling.build"
 [project]
 name = "home-assistant-mcp"
 version = "0.2.0"
-description = "ðŸ  State-of-the-Art AI-Powered Natural Language Control for Home Assistant - FastMCP 2.14.3 with Autonomous Orchestration"
+description = "🏠 State-of-the-Art AI-Powered Natural Language Control for Home Assistant - FastMCP 2.14.3 with Autonomous Orchestration"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
