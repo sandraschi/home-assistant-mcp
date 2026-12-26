@@ -66,8 +66,7 @@ class TestEntityDiscovery:
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert len(result["entities"]) == 1
-        assert result["entities"][0]["entity_id"] == "light.living_room"
+        assert result["entity"]["entity_id"] == "light.living_room"
 
     @pytest.mark.asyncio
     async def test_query_entities_not_found(self, tool_functions):
@@ -104,7 +103,8 @@ class TestLightControl:
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert "turned on" in result["message"].lower()
+        assert "on 1/1 light(s)" in result["message"]
+        assert result["results"][0]["new_state"]["state"] == "on"
         assert result["entity_id"] == "light.living_room"
 
     @pytest.mark.asyncio
@@ -117,6 +117,7 @@ class TestLightControl:
         assert_conversational_response(result)
         assert result["success"] is True
         assert "75%" in result["message"]
+        assert result["results"][0]["new_state"]["attributes"]["brightness"] == 191
 
     @pytest.mark.asyncio
     async def test_light_control_rgb_color(self, tool_functions):
@@ -142,7 +143,7 @@ class TestLightControl:
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert "2" in result["message"]  # Should indicate multiple lights
+        assert "off 2/2 light(s)" in result["message"]
 
     @pytest.mark.asyncio
     async def test_light_control_transition(self, tool_functions):
@@ -215,7 +216,7 @@ class TestAutomationExecution:
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert "executed" in result["message"]
+        assert "Executed" in result["message"]
         assert result["entity_id"] == "automation.morning_routine"
 
     @pytest.mark.asyncio
@@ -231,7 +232,8 @@ class TestAutomationExecution:
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert result["execution_time_seconds"] > 0
+        assert result["execution_time_seconds"] >= 0
+        assert result["variables_passed"] == {"brightness": 80, "temperature": 72}
 
     @pytest.mark.asyncio
     async def test_activate_scene(self, tool_functions):
@@ -254,13 +256,13 @@ class TestTemplateRendering:
     @pytest.mark.asyncio
     async def test_render_simple_template(self, tool_functions):
         """Test rendering a simple template."""
-        request = TemplateRenderRequest(template="Current temperature: {{ states('sensor.temperature_living_room') }}")
+        request = TemplateRenderRequest(template="Current temperature: {{ states('sensor.temperature') }}")
 
         result = await tool_functions["render_template"](request)
 
         assert_conversational_response(result)
         assert result["success"] is True
-        assert "current temperature" in result["result"].lower()
+        assert result["result"] == "Current temperature: 72.5"
 
     @pytest.mark.asyncio
     async def test_render_template_with_variables(self, tool_functions):
@@ -281,7 +283,7 @@ class TestTemplateRendering:
         """Test complex template with conditionals and loops."""
         request = TemplateRenderRequest(
             template="""
-            {% set temp = states('sensor.temperature_living_room') | float %}
+            {% set temp = states('sensor.temperature') | float %}
             {% if temp > 75 %}
                 It's warm at {{ temp }}°F
             {% elif temp < 65 %}

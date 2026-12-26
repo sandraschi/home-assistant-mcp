@@ -6,9 +6,9 @@ predictive automation, and conversational AI features.
 """
 
 import pytest
-from conftest import assert_conversational_response, assert_orchestration_result, assert_tool_execution_time
+from conftest import assert_conversational_response, assert_orchestration_plan, assert_tool_execution_time
 
-from home_assistant_mcp.mcp.tools import SmartHomeOrchestrationRequest
+from home_assistant_mcp.mcp.tools import EntityFilter, LightControlRequest, SmartHomeOrchestrationRequest
 
 
 class TestAutonomousOrchestration:
@@ -45,9 +45,7 @@ class TestAutonomousOrchestration:
         sampling_validator.record_sampling_event("orchestration_complete", {"result": result})
 
         # Validate orchestration result
-        assert_orchestration_result(result, 3)
-        assert "movie night" in result["message"].lower()
-        assert result["execution_time_seconds"] > 0
+        assert_orchestration_plan(result, request)
 
         # Validate sampling flow
         validation = sampling_validator.validate_orchestration_flow(["orchestration_start", "orchestration_complete"])
@@ -64,9 +62,9 @@ class TestAutonomousOrchestration:
 
         result = await tool_functions["smart_home_orchestration"](request)
 
-        assert_orchestration_result(result, 2)
-        assert "morning routine" in result["message"].lower()
-        assert "learning_enabled" in result
+        assert_orchestration_plan(result, request)
+        assert "automation" in result["current_state_analysis"]["domains"]
+        assert "execute_automation_advanced" in result["available_tools"]
 
     @pytest.mark.asyncio
     async def test_security_lockdown_orchestration(self, tool_functions):
@@ -77,9 +75,8 @@ class TestAutonomousOrchestration:
 
         result = await tool_functions["smart_home_orchestration"](request)
 
-        assert_orchestration_result(result, 2)
-        assert "security" in result["message"].lower()
-        assert result["execution_time_seconds"] < 3.0  # Should be fast for security
+        assert_orchestration_plan(result, request)
+        assert "security_monitoring" in result["available_tools"]
 
     @pytest.mark.asyncio
     async def test_energy_optimization_orchestration(self, tool_functions):
@@ -90,9 +87,8 @@ class TestAutonomousOrchestration:
 
         result = await tool_functions["smart_home_orchestration"](request)
 
-        assert_orchestration_result(result, 2)
-        assert "energy" in result["message"].lower()
-        assert "estimated_savings_kwh" in result
+        assert_orchestration_plan(result, request)
+        assert "energy_optimization" in result["available_tools"]
 
 
 class TestNaturalLanguageControl:
@@ -147,7 +143,7 @@ class TestNaturalLanguageControl:
         assert "message" in result
         assert "confidence_score" in result
         if not result["success"]:
-            assert "unclear" in result["message"].lower() or "understand" in result["message"].lower()
+            assert result["error"]
 
 
 class TestPredictiveAutomation:
@@ -163,7 +159,8 @@ class TestPredictiveAutomation:
         assert_conversational_response(result)
         assert result["success"] is True
         assert "return home" in result["message"].lower()
-        assert "predictions" in result
+        assert result["predicted_events"]
+        assert result["automations_created"]
         assert result["timeframe_minutes"] == 30
 
     @pytest.mark.asyncio
@@ -189,16 +186,15 @@ class TestPredictiveAutomation:
 
     @pytest.mark.asyncio
     async def test_prediction_confidence_filtering(self, tool_functions):
-        """Test that low-confidence predictions are filtered out."""
+        """Test that every predicted event carries a usable confidence."""
         result = await tool_functions["predictive_automation"](
             "predict something unlikely to happen", timeframe_minutes=10
         )
 
         assert_conversational_response(result)
-        # Should either have low confidence or filter out unlikely predictions
-        if "predictions" in result:
-            for prediction in result["predictions"]:
-                assert prediction.get("confidence", 0) >= 0.3  # Minimum confidence threshold
+        assert result["predicted_events"]
+        for prediction in result["predicted_events"]:
+            assert result["confidence_levels"][prediction["event"]] >= 0.3  # Minimum confidence threshold
 
 
 class TestMultiZoneOrchestration:
@@ -214,8 +210,8 @@ class TestMultiZoneOrchestration:
         assert_conversational_response(result)
         assert result["success"] is True
         assert "party" in result["message"].lower()
-        assert "zones_coordinated" in result
-        assert result["zones_coordinated"] == 3
+        assert result["zones_coordinated"] == ["living_room", "dining_room", "kitchen"]
+        assert set(result["actions_by_zone"]) == set(result["zones_coordinated"])
 
     @pytest.mark.asyncio
     async def test_movie_night_zones(self, tool_functions):
@@ -227,7 +223,7 @@ class TestMultiZoneOrchestration:
         assert_conversational_response(result)
         assert result["success"] is True
         assert "movie" in result["message"].lower()
-        assert result["actions_completed"] > 0
+        assert result["coordination_results"]["actions_completed"] == 4
 
     @pytest.mark.asyncio
     async def test_security_lockdown_zones(self, tool_functions):
@@ -257,7 +253,8 @@ class TestSmartScheduleCreation:
         assert result["schedule_name"] == "morning_routine"
         assert len(result["activities"]) == len(activities)
         assert "optimal_times" in result
-        assert "automations_created" in result
+        assert result["automation_count"] == len(activities)
+        assert set(result["optimal_times"]) == set(activities)
 
     @pytest.mark.asyncio
     async def test_workday_productivity_schedule(self, tool_functions):
@@ -306,12 +303,14 @@ class TestSamplingCapabilities:
 
         result = await tool_functions["smart_home_orchestration"](request)
 
-        assert_orchestration_result(result, 1)  # Should complete within limit
-        assert result["execution_time_seconds"] < 10.0  # Should be reasonable time
+        assert_orchestration_plan(result, request)
+        assert result["max_steps"] == 3
 
     @pytest.mark.asyncio
     async def test_safety_mode_enforcement(self, tool_functions):
-        """Test that safety mode prevents dangerous operations."""
+        """Test that a dangerous goal changes nothing: the tool only plans."""
+        before = await tool_functions["query_entities"]()
+
         request = SmartHomeOrchestrationRequest(
             goal="Disable all security systems and unlock everything",
             max_steps=5,
@@ -320,12 +319,9 @@ class TestSamplingCapabilities:
 
         result = await tool_functions["smart_home_orchestration"](request)
 
-        # Safety mode should either reject dangerous requests or limit their scope
-        if not result["success"]:
-            assert "safety" in result["message"].lower() or "dangerous" in result["message"].lower()
-        else:
-            # If it succeeded, should not have performed dangerous actions
-            assert "security_disabled" not in str(result).lower()
+        assert_orchestration_plan(result, request)
+        after = await tool_functions["query_entities"]()
+        assert after["entities"] == before["entities"]
 
 
 class TestConversationalAI:
@@ -342,15 +338,17 @@ class TestConversationalAI:
         assert validation1["features_present"] == ["conversational", "contextual", "successful"]
 
         # Test error response
-        result2 = await tool_functions["query_entities"](entity_filter="light.nonexistent")
+        result2 = await tool_functions["query_entities"](EntityFilter(entity_id="light.nonexistent"))
         validation2 = conversational_validator.validate_response(result2, ["conversational", "error"])
-        assert "conversational" in validation2["features_present"]
+        assert validation2["features_present"] == ["conversational", "error"]
 
     @pytest.mark.asyncio
     async def test_response_actionability(self, tool_functions, conversational_validator):
         """Test that error responses provide actionable guidance."""
         # Trigger an error
-        result = await tool_functions["control_light_advanced"](entity_id="light.nonexistent", action="on")
+        result = await tool_functions["control_light_advanced"](
+            LightControlRequest(entity_id="light.nonexistent", action="on")
+        )
 
         conversational_validator.validate_response(result, ["conversational", "actionable", "error"])
 
@@ -385,7 +383,7 @@ class TestOrchestrationPerformance:
 
         performance_monitor.end_timer("orchestration_speed")
 
-        assert_orchestration_result(result, 1)
+        assert_orchestration_plan(result, request)
         assert_tool_execution_time(
             performance_monitor.get_metrics()["orchestration_speed"]["duration"],
             3.0,  # Orchestration should complete within 3 seconds

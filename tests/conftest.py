@@ -9,6 +9,9 @@ import asyncio
 from typing import Any
 
 import pytest
+import pytest_asyncio
+from fastmcp import Client
+from pydantic import BaseModel
 
 # Test data and fixtures
 try:
@@ -52,73 +55,40 @@ def mock_ha_api():
 
 
 @pytest.fixture
-async def mock_mcp_server(mock_ha_api):
-    """Mock MCP server with FastMCP 2.14.3 features."""
-    from home_assistant_mcp.core.globals import initialize_ha_client
+def mock_mcp_server(mock_ha_api, monkeypatch):
+    """The real MCP server, with the global HA client replaced by the mock."""
+    from home_assistant_mcp.core import globals as ha_globals
     from home_assistant_mcp.mcp.server import create_mcp_server
 
-    # Set up mock client
-    initialize_ha_client(mock_ha_api)
-
-    # Create server
-    server = create_mcp_server()
-
-    # Mock the server components for testing
-    server._ha_client = mock_ha_api
-
-    yield server
+    monkeypatch.delenv("MCP_BRIDGE_URLS", raising=False)
+    monkeypatch.setattr(ha_globals, "_ha_client", mock_ha_api)
+    return create_mcp_server()
 
 
-@pytest.fixture
-def tool_functions():
-    """Direct access to tool functions for testing."""
-    from home_assistant_mcp.mcp.tools import (
-        activate_scene,
-        analyze_home_patterns,
-        control_climate_advanced,
-        control_entity,
-        control_light_advanced,
-        create_smart_schedule,
-        debug_automation,
-        emergency_response,
-        energy_optimization,
-        execute_automation,
-        execute_automation_advanced,
-        get_home_status_detailed,
-        monitor_energy_usage,
-        multi_zone_orchestration,
-        natural_language_control,
-        predictive_automation,
-        query_entities,
-        render_template,
-        security_monitoring,
-        smart_home_orchestration,
-        system_maintenance_check,
-    )
+@pytest_asyncio.fixture
+async def tool_functions(mock_mcp_server):
+    """Every registered tool as an async callable, called through a real MCP client.
 
-    return {
-        "control_light_advanced": control_light_advanced,
-        "control_climate_advanced": control_climate_advanced,
-        "execute_automation": execute_automation,
-        "execute_automation_advanced": execute_automation_advanced,
-        "activate_scene": activate_scene,
-        "render_template": render_template,
-        "control_entity": control_entity,
-        "query_entities": query_entities,
-        "get_home_status_detailed": get_home_status_detailed,
-        "smart_home_orchestration": smart_home_orchestration,
-        "natural_language_control": natural_language_control,
-        "predictive_automation": predictive_automation,
-        "multi_zone_orchestration": multi_zone_orchestration,
-        "create_smart_schedule": create_smart_schedule,
-        "security_monitoring": security_monitoring,
-        "emergency_response": emergency_response,
-        "energy_optimization": energy_optimization,
-        "monitor_energy_usage": monitor_energy_usage,
-        "system_maintenance_check": system_maintenance_check,
-        "debug_automation": debug_automation,
-        "analyze_home_patterns": analyze_home_patterns,
-    }
+    Positional arguments are matched to the tool's input schema, and request models are
+    sent as plain JSON, so schema and serialization are tested along with the tool.
+    """
+    async with Client(mock_mcp_server) as client:
+
+        def make_caller(tool):
+            parameters = list(tool.inputSchema.get("properties", {}))
+
+            async def call(*args, **kwargs):
+                arguments = dict(zip(parameters, args, strict=False)) | kwargs
+                payload = {
+                    name: value.model_dump(mode="json", exclude_unset=True) if isinstance(value, BaseModel) else value
+                    for name, value in arguments.items()
+                }
+                result = await client.call_tool(tool.name, payload)
+                return result.structured_content
+
+            return call
+
+        yield {tool.name: make_caller(tool) for tool in await client.list_tools()}
 
 
 @pytest.fixture
@@ -249,8 +219,14 @@ def conversational_validator():
                     validation["features_present"].append("conversational")
                 elif feature == "contextual" and any(key in response for key in ["entity_id", "action", "details"]):
                     validation["features_present"].append("contextual")
-                elif (feature == "actionable" and "error" in response) or "suggestions" in response:
+                elif feature == "actionable" and any(
+                    key in response for key in ["error", "recommendations", "savings_opportunities"]
+                ):
                     validation["features_present"].append("actionable")
+                elif feature == "successful" and response.get("success"):
+                    validation["features_present"].append("successful")
+                elif feature == "error" and "error" in response:
+                    validation["features_present"].append("error")
 
             # Check for common issues
             if not response.get("success") and "error" not in response:
@@ -347,16 +323,20 @@ def assert_tool_execution_time(execution_time: float, max_time: float = 1.0):
     assert execution_time <= max_time, f"Tool execution took {execution_time}s, max allowed {max_time}s"
 
 
-def assert_orchestration_result(result: dict[str, Any], expected_steps: int):
-    """Assert that orchestration completed with expected structure."""
-    assert "success" in result, "Orchestration result missing success field"
-    assert "execution_time_seconds" in result, "Missing execution time"
-    assert "actions_executed" in result, "Missing executed actions"
+def assert_orchestration_plan(result: dict[str, Any], request):
+    """Assert that smart_home_orchestration returned a plan for the request.
 
-    if expected_steps > 0:
-        assert len(result["actions_executed"]) >= expected_steps, (
-            f"Expected at least {expected_steps} actions, got {len(result['actions_executed'])}"
-        )
+    The tool only plans: it reports the goal, the home's current state and the tools the
+    caller can use. It executes nothing, so there are no executed actions to check.
+    """
+    assert_conversational_response(result)
+    assert result["success"] is True
+    assert request.goal in result["message"]
+    assert result["goal"] == request.goal
+    assert result["max_steps"] == request.max_steps
+    assert result["safety_enabled"] == request.safety_mode
+    assert result["current_state_analysis"]["total_entities"] > 0
+    assert "control_light_advanced" in result["available_tools"]
 
 
 # Test data helpers

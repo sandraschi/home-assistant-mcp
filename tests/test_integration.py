@@ -8,10 +8,11 @@ to ensure the complete system works together seamlessly.
 import asyncio
 
 import pytest
-from conftest import assert_conversational_response, assert_orchestration_result
+from conftest import assert_conversational_response, assert_orchestration_plan
 
 from home_assistant_mcp.mcp.tools import (
     EnergyOptimizationRequest,
+    EntityFilter,
     SecurityMonitoringRequest,
     SmartHomeOrchestrationRequest,
 )
@@ -33,13 +34,11 @@ class TestEndToEndWorkflows:
             goal="Prepare for movie night - dim lights, adjust climate, create ambiance", max_steps=5, safety_mode=True
         )
         orchestration = await tool_functions["smart_home_orchestration"](movie_request)
-        assert_orchestration_result(orchestration, 3)
+        assert_orchestration_plan(orchestration, movie_request)
 
-        # Step 3: Verify changes
+        # Step 3: Verify the home is still readable
         post_status = await tool_functions["query_entities"]()
         assert_conversational_response(post_status)
-
-        # Should reflect orchestration changes
         assert post_status["success"] is True
 
     @pytest.mark.asyncio
@@ -97,12 +96,9 @@ class TestEndToEndWorkflows:
         assert_conversational_response(optimization)
         assert optimization["success"] is True
 
-        # Step 3: Monitor results
-        results = await tool_functions["get_optimization_results"]()
-        assert_conversational_response(results)
-
-        # Should show optimization impact
-        assert "estimated_savings_kwh" in results
+        # Step 3: The response carries the first results
+        assert optimization["initial_savings_estimate"] > 0
+        assert optimization["monitoring_active"] is True
 
 
 class TestCrossToolInteractions:
@@ -114,7 +110,7 @@ class TestCrossToolInteractions:
         # Start with orchestration
         orch_request = SmartHomeOrchestrationRequest(goal="Set up evening ambiance", max_steps=3)
         orchestration = await tool_functions["smart_home_orchestration"](orch_request)
-        assert_orchestration_result(orchestration, 1)
+        assert_orchestration_plan(orchestration, orch_request)
 
         # Manual adjustment
         from home_assistant_mcp.mcp.tools import LightControlRequest
@@ -188,7 +184,7 @@ class TestConversationalConsistency:
         errors = []
 
         # Invalid entity
-        result1 = await tool_functions["query_entities"](entity_id="light.invalid")
+        result1 = await tool_functions["query_entities"](EntityFilter(entity_id="light.invalid"))
         errors.append(result1)
 
         # Invalid automation
@@ -250,13 +246,13 @@ class TestConversationalConsistency:
 
         assert "80%" in light_result["message"] or "brightness_pct" in light_result.get("action_details", {})
 
-        # Orchestration should include execution details
+        # Orchestration should include the plan's context
         orch_result = await tool_functions["smart_home_orchestration"](
             SmartHomeOrchestrationRequest(goal="Test orchestration", max_steps=2)
         )
 
-        assert "execution_time_seconds" in orch_result
-        assert "actions_executed" in orch_result
+        assert "current_state_analysis" in orch_result
+        assert "available_tools" in orch_result
 
 
 class TestPerformanceIntegration:
@@ -317,16 +313,15 @@ class TestPerformanceIntegration:
         # Failed operations
         for _i in range(2):
             start = time.time()
-            result = await tool_functions["query_entities"](entity_id="invalid")
+            result = await tool_functions["query_entities"](EntityFilter(entity_id="invalid"))
             duration = time.time() - start
             operations.append(("error", duration, result["success"]))
 
         # Error handling should not significantly slow down operations
-        avg_success_time = sum(d for t, d, s in operations if t == "success") / 3
-        avg_error_time = sum(d for t, d, s in operations if t == "error") / 2
+        assert [s for t, d, s in operations] == [True] * 3 + [False] * 2
 
-        # Error handling should not be more than 2x slower
-        assert avg_error_time < avg_success_time * 2
+        # An absolute limit: calls take a few ms, where a ratio only measures noise
+        assert max(d for t, d, s in operations if t == "error") < 0.5
 
 
 class TestRealWorldScenarios:
@@ -336,12 +331,11 @@ class TestRealWorldScenarios:
     async def test_guest_arrival_scenario(self, tool_functions):
         """Test complete guest arrival scenario."""
         # Set up guest mode
-        guest_orch = await tool_functions["smart_home_orchestration"](
-            SmartHomeOrchestrationRequest(
-                goal="Prepare for guest arrival - welcoming lighting, comfortable climate", max_steps=4
-            )
+        guest_request = SmartHomeOrchestrationRequest(
+            goal="Prepare for guest arrival - welcoming lighting, comfortable climate", max_steps=4
         )
-        assert_orchestration_result(guest_orch, 2)
+        guest_orch = await tool_functions["smart_home_orchestration"](guest_request)
+        assert_orchestration_plan(guest_orch, guest_request)
 
         # Adjust for specific preferences
         from home_assistant_mcp.mcp.tools import ClimateControlRequest
@@ -392,8 +386,11 @@ class TestRealWorldScenarios:
         status = await tool_functions["get_home_status_detailed"]()
         assert_conversational_response(status)
 
-        # Should reflect security and energy settings
-        assert "armed" in str(status).lower() or "security" in str(status).lower()
+        # Arming with an unlocked door must raise an alert
+        assert security["system_health"] == "armed"
+        assert security["alerts"] == ["Security armed but 1 doors are unlocked"]
+        assert energy["optimization_mode"] == "eco"
+        assert status["success"] is True
 
     @pytest.mark.asyncio
     async def test_maintenance_routine(self, tool_functions):
@@ -411,9 +408,9 @@ class TestRealWorldScenarios:
         assert_conversational_response(patterns)
 
         # All maintenance operations should provide actionable insights
-        assert "recommendations" in maintenance or "insights" in maintenance
-        assert "recommendations" in debug
-        assert "insights" in patterns
+        assert maintenance["maintenance_tasks"]
+        assert debug["recommendations"]
+        assert patterns["insights"]
 
 
 class TestSamplingIntegration:
@@ -440,9 +437,7 @@ class TestSamplingIntegration:
         summary = sampling_validator.get_sampling_summary()
         assert summary["total_events"] >= 2
 
-        # Orchestration should complete successfully
-        assert_orchestration_result(result, 4)
-        assert "cinema" in result["message"].lower() or "movie" in result["message"].lower()
+        assert_orchestration_plan(result, request)
 
     @pytest.mark.asyncio
     async def test_conversational_flow_integration(self, tool_functions, conversational_validator):

@@ -13,7 +13,7 @@ import time
 import psutil
 import pytest
 
-from home_assistant_mcp.mcp.tools import SmartHomeOrchestrationRequest
+from home_assistant_mcp.mcp.tools import EntityFilter, SmartHomeOrchestrationRequest
 
 
 class TestResponseTimeBenchmarks:
@@ -238,13 +238,8 @@ class TestScalabilityTesting:
             assert result["success"] is True
             execution_times.append(end_time - start_time)
 
-        # Execution time should scale reasonably with complexity
-        # Allow some variance but not exponential growth
-        for i in range(1, len(execution_times)):
-            ratio = execution_times[i] / execution_times[i - 1]
-            assert ratio < 3.0, (
-                f"Execution time scaled poorly: {ratio:.2f}x increase from complexity {complexity_levels[i - 1]} to {complexity_levels[i]}"
-            )
+        # An absolute limit: calls take a few ms, where a ratio only measures noise
+        assert max(execution_times) < 0.5, f"Execution times for {complexity_levels} steps: {execution_times}"
 
 
 class TestResourceEfficiency:
@@ -253,30 +248,20 @@ class TestResourceEfficiency:
     @pytest.mark.asyncio
     async def test_cpu_usage_during_operations(self, tool_functions):
         """Test CPU usage during intensive operations."""
-        # Baseline CPU
-        psutil.cpu_percent(interval=0.1)
+        # CPU time of this process: the system-wide figure depends on what else is running
+        before = psutil.Process().cpu_times()
 
         # Intensive operation
-        start_time = time.time()
         tasks = []
         for i in range(10):
             request = SmartHomeOrchestrationRequest(goal=f"CPU test {i}", max_steps=5)
             tasks.append(tool_functions["smart_home_orchestration"](request))
 
         await asyncio.gather(*tasks)
-        end_time = time.time()
+        after = psutil.Process().cpu_times()
 
-        # Peak CPU during operation
-        peak_cpu = psutil.cpu_percent(interval=0.1)
-
-        # CPU usage should be reasonable
-        assert peak_cpu < 90, f"Peak CPU usage {peak_cpu}% too high"
-
-        execution_time = end_time - start_time
-        cpu_time_ratio = (peak_cpu * execution_time) / 100  # Rough estimate
-
-        # Should be efficient
-        assert cpu_time_ratio < execution_time * 2, "CPU usage inefficient"
+        cpu_seconds = (after.user - before.user) + (after.system - before.system)
+        assert cpu_seconds < 2.0, f"10 orchestrations used {cpu_seconds:.2f}s of CPU time"
 
     @pytest.mark.asyncio
     async def test_idle_resource_usage(self, tool_functions):
@@ -285,7 +270,7 @@ class TestResourceEfficiency:
         await asyncio.sleep(0.5)
 
         memory_usage = psutil.Process().memory_info().rss / 1024 / 1024  # MB
-        cpu_usage = psutil.cpu_percent(interval=0.5)
+        cpu_usage = psutil.Process().cpu_percent(interval=0.5)
 
         # Idle usage should be reasonable
         assert memory_usage < 200, f"Idle memory usage {memory_usage:.1f}MB too high"
@@ -318,7 +303,7 @@ class TestReliabilityTesting:
 
         # Trigger same error multiple times
         for _i in range(3):
-            result = await tool_functions["query_entities"](entity_id="invalid")
+            result = await tool_functions["query_entities"](EntityFilter(entity_id="invalid"))
             error_results.append(result)
 
         # All errors should be handled consistently
@@ -334,7 +319,7 @@ class TestReliabilityTesting:
 
         async def isolated_operation(op_id: int):
             # Each operation uses different entities to avoid conflicts
-            entities = ["light.living_room", "light.bedroom", "climate.living_room"]
+            entities = ["light.living_room", "light.bedroom"]
 
             if op_id % 2 == 0:
                 # Query operation
@@ -345,7 +330,7 @@ class TestReliabilityTesting:
                 from home_assistant_mcp.mcp.tools import LightControlRequest
 
                 result = await tool_functions["control_light_advanced"](
-                    LightControlRequest(entity_id=entities[op_id % len(entities)], action="toggle")
+                    LightControlRequest(entity_id=entities[op_id // 2 % len(entities)], action="toggle")
                 )
                 return ("control", result["success"])
 

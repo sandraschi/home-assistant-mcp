@@ -5,15 +5,22 @@ Provides realistic HA API responses for testing MCP tools without
 requiring a live HA instance.
 """
 
-import random
+from datetime import datetime
 from typing import Any
 
-_rng = random.SystemRandom()
+import jinja2
+
+from home_assistant_mcp.core.ha_client import HomeAssistantClient
 
 
-class MockHomeAssistantAPI:
+class MockHomeAssistantAPI(HomeAssistantClient):
     """
-    Comprehensive mock implementation of Home Assistant API.
+    The real client with its network methods replaced by in-memory data.
+
+    Only methods that would send a request are overridden, so light, climate, automation
+    and scene control run the production code down to call_service(). The methods below
+    "Advanced orchestration methods" do not exist on the real client yet, see
+    tests/test_ha_client_http.py.
 
     Supports all operations needed for testing the MCP server including:
     - Entity state management
@@ -24,6 +31,8 @@ class MockHomeAssistantAPI:
     """
 
     def __init__(self):
+        self.session = None
+        self.websocket = None
         self.states = {}
         self.config = {}
         self.events = []
@@ -155,7 +164,7 @@ class MockHomeAssistantAPI:
         try:
             # Simulate service execution
             if domain == "light" and service in ["turn_on", "turn_off", "toggle"]:
-                if entity_id and entity_id in self.states:
+                if entity_id and entity_id.startswith("light.") and entity_id in self.states:
                     current_state = self.states[entity_id]["state"]
                     if service == "toggle":
                         new_state = "off" if current_state == "on" else "on"
@@ -168,6 +177,9 @@ class MockHomeAssistantAPI:
                     # Update attributes based on service data
                     if service_data.get("brightness"):
                         self.states[entity_id]["attributes"]["brightness"] = service_data["brightness"]
+                    if service_data.get("brightness_pct"):
+                        brightness = round(service_data["brightness_pct"] * 255 / 100)
+                        self.states[entity_id]["attributes"]["brightness"] = brightness
                     if service_data.get("rgb_color"):
                         self.states[entity_id]["attributes"]["rgb_color"] = service_data["rgb_color"]
 
@@ -177,6 +189,11 @@ class MockHomeAssistantAPI:
                 if entity_id and entity_id in self.states:
                     temperature = service_data.get("temperature", 72.0)
                     self.states[entity_id]["attributes"]["temperature"] = temperature
+                    return True
+
+            elif domain == "climate" and service == "set_hvac_mode":
+                if entity_id and entity_id in self.states:
+                    self.states[entity_id]["state"] = service_data["hvac_mode"]
                     return True
 
             elif domain == "automation" and service == "trigger":
@@ -194,23 +211,6 @@ class MockHomeAssistantAPI:
         except Exception:
             return False
 
-    async def get_entity_info(self) -> dict[str, Any]:
-        """Get entity information summary."""
-        states = list(self.states.values())
-
-        # Group by domain
-        domains = {}
-        for state in states:
-            domain = state["entity_id"].split(".")[0]
-            domains[domain] = domains.get(domain, 0) + 1
-
-        return {
-            "total_entities": len(states),
-            "entities_by_domain": domains,
-            "domains": list(domains.keys()),
-            "available_events": ["state_changed", "automation_triggered", "service_called"],
-        }
-
     async def get_config(self) -> dict[str, Any]:
         """Get HA configuration."""
         return self.config
@@ -221,84 +221,17 @@ class MockHomeAssistantAPI:
 
     async def render_template(self, template: str, variables: dict[str, Any] | None = None) -> Any:
         """Render Jinja2 template."""
+
+        def states(entity_id: str) -> str:
+            return self.states.get(entity_id, {}).get("state", "unknown")
+
         try:
-            # Simple template rendering simulation
-            result = template
-
-            # Replace basic state references
-            for entity_id, state in self.states.items():
-                result = result.replace("states('" + entity_id + "')", "'" + state["state"] + "'")
-                if "temperature" in entity_id:
-                    result = result.replace("states('sensor.temperature')", "'72.5'")
-
-            # Replace variable references
-            if variables:
-                for key, value in variables.items():
-                    result = result.replace(f"{{{{ {key} }}}}", str(value))
-
-            # Remove template syntax for simple cases
-            result = result.replace("{{", "").replace("}}", "")
-
-            return result.strip()
-        except Exception:
+            environment = jinja2.Environment(autoescape=False)  # noqa: S701 - plain text, as in Home Assistant
+            return environment.from_string(template).render(states=states, **(variables or {})).strip()
+        except jinja2.TemplateError:
             return None
 
-    async def execute_automation(self, entity_id: str) -> bool:
-        """Execute an automation."""
-        if entity_id in self.states:
-            self.states[entity_id]["attributes"]["last_triggered"] = "2026-01-16T10:30:00Z"
-            return True
-        return False
-
-    async def execute_script(self, entity_id: str, **variables) -> bool:
-        """Execute a script."""
-        # Scripts are similar to automations in mock
-        return await self.execute_automation(entity_id)
-
-    async def activate_scene(self, entity_id: str, transition: int | None = None) -> bool:
-        """Activate a scene."""
-        if entity_id in self.states and entity_id.startswith("scene."):
-            return True
-        return False
-
-    async def control_light(
-        self, entity_id: str, action: str, brightness: int | None = None, rgb_color: list[int] | None = None
-    ) -> bool:
-        """Control a light with advanced features."""
-        if entity_id in self.states and entity_id.startswith("light."):
-            if action in ["on", "off", "toggle"]:
-                current_state = self.states[entity_id]["state"]
-                if action == "toggle":
-                    new_state = "off" if current_state == "on" else "on"
-                else:
-                    new_state = action
-
-                self.states[entity_id]["state"] = new_state
-                self.states[entity_id]["last_changed"] = "2026-01-16T10:30:00Z"
-
-                # Update attributes
-                if brightness is not None:
-                    self.states[entity_id]["attributes"]["brightness"] = brightness
-                if rgb_color is not None:
-                    self.states[entity_id]["attributes"]["rgb_color"] = rgb_color
-
-                return True
-        return False
-
-    async def control_climate(
-        self, entity_id: str, action: str, temperature: float | None = None, hvac_mode: str | None = None
-    ) -> bool:
-        """Control climate system."""
-        if entity_id in self.states and entity_id.startswith("climate."):
-            if action == "set_temperature" and temperature is not None:
-                self.states[entity_id]["attributes"]["temperature"] = temperature
-                return True
-            elif action == "set_hvac_mode" and hvac_mode:
-                self.states[entity_id]["state"] = hvac_mode
-                return True
-        return False
-
-    async def analyze_patterns(self, days: int) -> dict[str, Any]:
+    async def analyze_patterns(self, start: datetime) -> dict[str, Any]:
         """Analyze usage patterns (mock implementation)."""
         return {
             "peak_usage_hours": ["7-9", "18-22"],
@@ -310,12 +243,23 @@ class MockHomeAssistantAPI:
     async def get_energy_usage(self, hours: int) -> dict[str, Any]:
         """Get energy usage data."""
         return {
-            "total_kwh": _rng.uniform(5.0, 15.0),
-            "by_device": {
-                "light.living_room": _rng.uniform(1.0, 3.0),
-                "climate.living_room": _rng.uniform(2.0, 5.0),
-            },
+            "total_kwh": 12.5,
+            "by_device": {"light.living_room": 2.0, "climate.living_room": 4.5},
         }
+
+    async def analyze_energy_patterns(self, hours: int) -> dict[str, Any]:
+        """Analyze energy usage."""
+        return {"vampire_power": 0.8, "inefficient_lighting": 2.5, "efficiency_score": 85}
+
+    async def configure_security(
+        self, mode: str, zones: list[str] | None, notify_on_events: bool, ai_anomaly_detection: bool
+    ) -> None:
+        """Configure the security system."""
+        self.security_mode = mode
+
+    async def get_security_status(self) -> dict[str, Any]:
+        """Get security status: one door is always unlocked."""
+        return {"mode": self.security_mode, "doors_unlocked": ["lock.back_door"]}
 
     async def get_system_health(self) -> dict[str, Any]:
         """Get system health information."""
@@ -340,9 +284,9 @@ class MockHomeAssistantAPI:
         """Execute emergency response plan."""
         return {
             "success": True,
-            "actions_executed": plan["actions"],
-            "execution_time": _rng.uniform(3.0, 8.0),
-            "notifications_sent": 2,
+            "actions": plan["actions"],
+            "systems": ["alarm", "notifications", "locks"],
+            "execution_time": 1.5,
         }
 
     async def start_energy_optimization(
@@ -353,7 +297,7 @@ class MockHomeAssistantAPI:
             "mode": mode,
             "duration": duration,
             "actions": ["dim_unused_lights", "adjust_thermostat"],
-            "estimated_savings_kwh": _rng.uniform(1.0, 3.0),
+            "estimated_savings_kwh": 2.1,
         }
 
     async def get_optimization_results(self) -> dict[str, Any]:
@@ -366,74 +310,68 @@ class MockHomeAssistantAPI:
         for zone in zones:
             zone_actions[zone] = [f"adjust_lighting_{zone}", f"control_climate_{zone}"]
 
-        return {"scenario": scenario, "zone_actions": zone_actions, "energy_savings": _rng.uniform(0.5, 1.5)}
+        return {"scenario": scenario, "zone_actions": zone_actions, "energy_savings": {"estimated_kwh": 1.0}}
 
     async def execute_multi_zone_orchestration(self, plan: dict[str, Any]) -> dict[str, Any]:
         """Execute multi-zone orchestration."""
         return {
             "success": True,
-            "execution_time": _rng.uniform(2.0, 6.0),
-            "zones_coordinated": len(plan["zone_actions"]),
-            "actions_completed": sum(len(actions) for actions in plan["zone_actions"].values()),
+            "execution_time": 2.0,
+            "details": {
+                "zones_coordinated": len(plan["zone_actions"]),
+                "actions_completed": sum(len(actions) for actions in plan["zone_actions"].values()),
+            },
         }
 
     async def parse_natural_command(self, command: str) -> dict[str, Any]:
-        """Parse natural language command."""
-        # Simple mock parsing
-        if "light" in command.lower():
-            return {
-                "intent": "control_light",
-                "entities": ["light.living_room"],
-                "action": "on" if "on" in command.lower() else "off",
-                "confidence": 0.9,
-            }
-        elif "temperature" in command.lower():
-            return {
-                "intent": "control_climate",
-                "entities": ["climate.living_room"],
-                "temperature": 72.0,
-                "confidence": 0.85,
-            }
-        else:
-            return {"intent": "unknown", "confidence": 0.3}
+        """Parse a command into one action per keyword found."""
+        command = command.lower()
+        actions = []
+        if "light" in command:
+            action = "on" if "turn on" in command else "off"
+            actions.append({"intent": "control_light", "entities": ["light.living_room"], "action": action})
+        if "temperature to" in command:
+            actions.append({"intent": "control_climate", "entities": ["climate.living_room"], "temperature": 72.0})
+        elif "temperature" in command:
+            actions.append({"intent": "query", "entities": ["sensor.temperature"]})
+        if "automation" in command:
+            actions.append({"intent": "trigger_automation", "entities": ["automation.morning_routine"]})
+        return {"actions": actions, "confidence": 0.9 if actions else 0.3}
 
     async def execute_natural_command(self, parsed_command: dict[str, Any]) -> dict[str, Any]:
-        """Execute parsed natural language command."""
-        if parsed_command["intent"] == "control_light":
-            success = await self.control_light(parsed_command["entities"][0], parsed_command["action"])
-            return {
-                "success": success,
-                "action": f"Light control: {parsed_command['action']}",
-                "details": parsed_command,
-            }
-        elif parsed_command["intent"] == "control_climate":
-            success = await self.control_climate(
-                "climate.living_room", "set_temperature", temperature=parsed_command["temperature"]
-            )
-            return {
-                "success": success,
-                "action": f"Climate control: {parsed_command['temperature']}°",
-                "details": parsed_command,
-            }
-
-        return {"success": False, "action": "Command not understood", "details": parsed_command}
+        """Execute the parsed actions."""
+        details = {}
+        for action in parsed_command["actions"]:
+            entity_id = action["entities"][0]
+            if action["intent"] == "control_light":
+                details[entity_id] = await self.control_light(entity_id, action["action"])
+            elif action["intent"] == "control_climate":
+                details[entity_id] = await self.control_climate(
+                    entity_id, "set_temperature", temperature=action["temperature"]
+                )
+            elif action["intent"] == "trigger_automation":
+                details[entity_id] = await self.execute_automation(entity_id)
+            else:
+                details[entity_id] = await self.get_state(entity_id) is not None
+        return {"success": bool(details) and all(details.values()), "details": details}
 
     async def generate_predictions(self, anticipate: str, timeframe: int) -> dict[str, Any]:
         """Generate predictive automation suggestions."""
         return {
             "target": anticipate,
             "timeframe_minutes": timeframe,
-            "predictions": [
-                {"event": "return_home", "confidence": 0.8, "time_estimate": "18:30"},
-                {"event": "dinner_time", "confidence": 0.7, "time_estimate": "19:00"},
+            "events": [
+                {"event": "return_home", "time_estimate": "18:30"},
+                {"event": "dinner_time", "time_estimate": "19:00"},
             ],
+            "confidence": {"return_home": 0.8, "dinner_time": 0.7},
             "learning_enabled": True,
         }
 
     async def setup_predictive_automation(self, predictions: dict[str, Any]) -> dict[str, Any]:
         """Setup predictive automation."""
         return {
-            "automations_created": len(predictions["predictions"]),
+            "automations": [f"automation.{event['event']}" for event in predictions["events"]],
             "triggers_setup": ["time_based", "location_based"],
             "monitoring_active": True,
         }
@@ -443,23 +381,23 @@ class MockHomeAssistantAPI:
         return {
             "schedule_name": name,
             "activities": activities,
-            "optimal_times": {"morning_routine": "07:00", "work_setup": "08:30", "evening_windy": "21:00"},
-            "automations_created": len(activities),
+            "timing": {activity: f"{7 + i:02d}:00" for i, activity in enumerate(activities)},
+            "automations": [f"automation.{activity}" for activity in activities],
         }
 
     async def debug_automation(self, entity_id: str) -> dict[str, Any]:
         """Debug automation."""
         return {
-            "issues_found": ["trigger_condition", "missing_variable"],
+            "issues": ["trigger_condition", "missing_variable"],
             "recommendations": ["Add condition validation", "Use template variables"],
-            "test_results": {"syntax_check": True, "logic_validation": False},
+            "tests": {"syntax_check": True, "logic_validation": False},
         }
 
     async def perform_maintenance_check(self) -> dict[str, Any]:
         """Perform maintenance check."""
         return {
-            "overall_health": "good",
+            "overall_health": "warning",
             "issues": [{"severity": "warning", "message": "Database size growing"}],
             "maintenance_tasks": ["backup_database", "clean_old_logs"],
-            "performance_metrics": {"response_time": 0.15, "memory_usage": 85.2},
+            "performance": {"response_time": 0.15, "memory_usage": 85.2},
         }
