@@ -28,7 +28,7 @@ async def ha_tool(
     - trigger_automation: entity_id required (e.g. automation.my_automation).
     Returns dict with success (bool); on failure includes error (str).
     """
-    correlation_id = ctx.correlation_id if ctx else "manual"
+    correlation_id = ctx.request_id if ctx else "manual"
     logger.info("Executing ha operation: %s", operation, extra={"correlation_id": correlation_id})
     op_lower = operation.lower().strip()
 
