@@ -150,8 +150,8 @@ class HomeAssistantClient:
 
             async with self.session.post(f"{self.config.url}/api/template", json=data) as response:
                 response.raise_for_status()
-                result = await response.json()
-                return result.get("result")
+                # Home Assistant returns the rendered template as plain text, not JSON
+                return await response.text()
         except Exception as e:
             logger.error(f"Failed to render template: {e}")
             return None
@@ -218,6 +218,102 @@ class HomeAssistantClient:
             data["hvac_mode"] = hvac_mode
 
         return await self.call_service("climate", service, entity_id=entity_id, **data)
+
+    async def control_light_advanced(
+        self,
+        entity_id: str,
+        action: str,
+        brightness: int | None = None,
+        brightness_pct: int | None = None,
+        rgb_color: list[int] | None = None,
+        rgbw_color: list[int] | None = None,
+        rgbww_color: list[int] | None = None,
+        color_temp: int | None = None,
+        hs_color: list[float] | None = None,
+        xy_color: list[float] | None = None,
+        effect: str | None = None,
+        transition: float | None = None,
+        flash: str | None = None,
+    ) -> bool:
+        """Control a light with every option of the light services. color_temp is in Kelvin."""
+        service_map = {
+            "on": "turn_on",
+            "off": "turn_off",
+            "toggle": "toggle",
+            "dim": "turn_on",
+            "brighten": "turn_on",
+        }
+        if action not in service_map:
+            logger.error(f"Unknown light action: {action}")
+            return False
+
+        data = {
+            "brightness": brightness,
+            "brightness_pct": brightness_pct,
+            "rgb_color": rgb_color,
+            "rgbw_color": rgbw_color,
+            "rgbww_color": rgbww_color,
+            "color_temp_kelvin": color_temp,
+            "hs_color": hs_color,
+            "xy_color": xy_color,
+            "effect": effect,
+            "transition": transition,
+            "flash": flash,
+        }
+        if action in ("dim", "brighten") and brightness is None and brightness_pct is None:
+            data["brightness_step_pct"] = -10 if action == "dim" else 10
+
+        return await self.call_service(
+            "light", service_map[action], entity_id=entity_id, **{k: v for k, v in data.items() if v is not None}
+        )
+
+    async def control_climate_advanced(
+        self,
+        entity_id: str,
+        action: str,
+        temperature: float | None = None,
+        target_temp_high: float | None = None,
+        target_temp_low: float | None = None,
+        hvac_mode: str | None = None,
+        preset_mode: str | None = None,
+        fan_mode: str | None = None,
+        swing_mode: str | None = None,
+    ) -> bool:
+        """Call the climate service named by action with the given options."""
+        services = {"set_temperature", "set_hvac_mode", "set_preset_mode", "set_fan_mode", "turn_on", "turn_off"}
+        if action not in services:
+            logger.error(f"Unknown climate action: {action}")
+            return False
+
+        data = {
+            "temperature": temperature,
+            "target_temp_high": target_temp_high,
+            "target_temp_low": target_temp_low,
+            "hvac_mode": hvac_mode,
+            "preset_mode": preset_mode,
+            "fan_mode": fan_mode,
+            "swing_mode": swing_mode,
+        }
+        return await self.call_service(
+            "climate", action, entity_id=entity_id, **{k: v for k, v in data.items() if v is not None}
+        )
+
+    async def execute_automation_advanced(
+        self, entity_id: str, variables: dict[str, Any] | None = None, skip_condition: bool | None = False
+    ) -> bool:
+        """Trigger an automation with variables, optionally skipping its conditions."""
+        return await self.call_service(
+            "automation",
+            "trigger",
+            entity_id=entity_id,
+            variables=variables or {},
+            skip_condition=bool(skip_condition),
+        )
+
+    async def activate_scene(self, entity_id: str, transition: int | None = None) -> bool:
+        """Activate a scene, optionally with a transition time in seconds."""
+        data = {} if transition is None else {"transition": transition}
+        return await self.call_service("scene", "turn_on", entity_id=entity_id, **data)
 
     async def get_entity_info(self) -> dict[str, Any]:
         """Get comprehensive information about all entities."""

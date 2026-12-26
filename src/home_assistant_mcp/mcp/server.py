@@ -76,17 +76,19 @@ async def run_server(config: HomeAssistantConfig) -> None:
     # Create MCP server
     mcp_server = create_mcp_server()
 
-    # Test connection
+    # Open the HTTP session: without it every request fails
+    client = get_ha_client()
+    await client.connect()
     try:
-        client = get_ha_client()
-        await client.test_connection()
-        logger.info("Successfully connected to Home Assistant")
-    except Exception as e:
-        logger.error(f"Failed to connect to Home Assistant: {e}")
-        raise
+        if await client.test_connection():
+            logger.info("Successfully connected to Home Assistant")
+        else:
+            logger.error(f"Home Assistant is not reachable at {config.url}; tools will report errors")
 
-    # Run the MCP server
-    await mcp_server.run_stdio_async()
+        # Run the MCP server
+        await mcp_server.run_stdio_async()
+    finally:
+        await client.disconnect()
 
 
 # CLI entry point

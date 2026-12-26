@@ -235,7 +235,8 @@ def _format_conversational_response(
             state = details["new_state"].get("state", "unknown")
             base_response["message"] += f" (now {state})"
     elif not success:
-        base_response["message"] = f"❌ {action} failed: {details.get('error', 'Unknown error')}"
+        base_response.setdefault("error", "Home Assistant did not carry out the request")
+        base_response["message"] = f"❌ {action} failed: {base_response['error']}"
 
     return base_response
 
@@ -367,6 +368,7 @@ def register_all_ha_tools(mcp: FastMCP) -> None:
                 successful > 0,
                 action_desc,
                 {
+                    "entity_id": request.entity_id,
                     "results": results,
                     "successful_count": successful,
                     "total_count": total,
@@ -375,6 +377,7 @@ def register_all_ha_tools(mcp: FastMCP) -> None:
                         "rgb_color": request.rgb_color,
                         "color_temp": request.color_temp,
                         "effect": request.effect,
+                        "transition": request.transition,
                     },
                 },
             )
@@ -1105,7 +1108,7 @@ def register_all_ha_tools(mcp: FastMCP) -> None:
 
             # Generate insights
             if total_consumption > 10:
-                insights.append(".1f")
+                insights.append(f"High energy usage: {total_consumption:.1f} kWh in {hours} hours")
             else:
                 insights.append("Energy usage is within normal range")
 
